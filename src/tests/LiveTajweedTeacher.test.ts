@@ -120,6 +120,25 @@ describe('LiveTajweedFeedbackEngine', () => {
     expect(diag.shouldInterrupt).toBe(false);
     expect(diag.escalation).toBe('GENTLE_CUE');
   });
+
+  it('accepts legal waqf/sukun alternative forms without false alarm', () => {
+    const diag = evaluateWordPhones({
+      wordIndex: 3,
+      expectedUnits: ['ر', 'a', 'ح', 'ii', 'م', 'i'],
+      legalForms: [['ر', 'a', 'ح', 'ii', 'م']],
+      observedTokens: [
+        { id: 10, name: 'ر', firstMs: 0, peakMs: 0, lastMs: 40, confidence: 0.99 },
+        { id: 31, name: 'a', firstMs: 40, peakMs: 40, lastMs: 80, confidence: 0.98 },
+        { id: 6, name: 'ح', firstMs: 80, peakMs: 80, lastMs: 120, confidence: 0.99 },
+        { id: 35, name: 'ii', firstMs: 120, peakMs: 120, lastMs: 240, confidence: 0.98 },
+        { id: 24, name: 'م', firstMs: 240, peakMs: 240, lastMs: 280, confidence: 0.99 },
+      ],
+      retryCountOnWord: 0,
+      sensitivity: 'balanced',
+    });
+    expect(diag.category).toBe('MATCH');
+    expect(diag.shouldInterrupt).toBe(false);
+  });
 });
 
 describe('MemorizationPlanEngine', () => {

@@ -139,18 +139,56 @@ export function describePhonemeMismatch(
 export interface WordEvaluationInput {
   wordIndex: number;
   expectedUnits: readonly string[];
+  /** Optional alternative legal pronunciations (e.g. waqf/wasl/sukun forms from reference pack). */
+  legalForms?: readonly (readonly string[])[];
   observedTokens: readonly LivePhoneToken[];
   retryCountOnWord: number;
   sensitivity: TajweedSensitivityPreset;
   nowMs?: number;
 }
 
+function unitArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 /**
- * Evaluates a recited word's phonetic stream against its canonical TajweedFormer tj3 unit sequence.
+ * Computes normalized Levenshtein similarity in [0, 1] over phone-unit arrays.
+ */
+export function computePhoneSimilarity(
+  expected: readonly string[],
+  observed: readonly string[]
+): number {
+  const m = expected.length;
+  const n = observed.length;
+  if (m === 0 && n === 0) return 1;
+  if (m === 0 || n === 0) return 0;
+
+  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j];
+      const cost = expected[i - 1] === observed[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = temp;
+    }
+  }
+  return 1 - dp[n] / Math.max(m, n);
+}
+
+/**
+ * Evaluates a recited word's phonetic stream against its canonical TajweedFormer tj3 unit sequence
+ * (and any legal waqf/wasl forms if provided).
  */
 export function evaluateWordPhones(input: WordEvaluationInput): LiveTajweedDiagnosis {
   const nowMs = input.nowMs ?? Date.now();
   const heard = filterAcousticPhones(input.observedTokens);
+  const heardNames = heard.map((t) => t.name);
   const threshold = BASE_CONFIDENCE_THRESHOLD[input.sensitivity];
 
   // Absence of evidence -> never fabricate a match or error
@@ -172,10 +210,49 @@ export function evaluateWordPhones(input: WordEvaluationInput): LiveTajweedDiagn
     };
   }
 
-  // Compare expected vs heard units using prefix/index alignment
-  const minLen = Math.min(input.expectedUnits.length, heard.length);
+  // Exact match against canonical units or any legal waqf/wasl form
+  const candidateForms: readonly (readonly string[])[] =
+    input.legalForms && input.legalForms.length > 0
+      ? [input.expectedUnits, ...input.legalForms]
+      : [input.expectedUnits];
+
+  for (const form of candidateForms) {
+    if (unitArraysEqual(form, heardNames)) {
+      const avgConf =
+        heard.reduce((sum, t) => sum + (t.confidence ?? 0.8), 0) / heard.length;
+      return {
+        id: `diag-${input.wordIndex}-ok-${nowMs}`,
+        category: 'MATCH',
+        wordIndex: input.wordIndex,
+        expectedToken: form.join(''),
+        observedToken: heardNames.join(''),
+        confidence: avgConf,
+        timestampMs: nowMs,
+        shortPromptArabic: 'أحسنت، كمّل',
+        detailedExplanationArabic: 'تطابقت الحروف والحركات المسموعة مع المرجع القياسي.',
+        escalation: 'CONTINUE',
+        shouldInterrupt: false,
+        isValidatedClass: true,
+        voicePhraseKey: 'praise_continue',
+      };
+    }
+  }
+
+  // Pick the closest legal form to diagnose against (so pausal endings don't trigger false alarms)
+  let bestExpected = input.expectedUnits;
+  let bestSim = computePhoneSimilarity(input.expectedUnits, heardNames);
+  for (const form of candidateForms) {
+    const sim = computePhoneSimilarity(form, heardNames);
+    if (sim > bestSim) {
+      bestSim = sim;
+      bestExpected = form;
+    }
+  }
+
+  // Compare expected vs heard units using index alignment on the best legal form
+  const minLen = Math.min(bestExpected.length, heard.length);
   for (let i = 0; i < minLen; i++) {
-    const exp = input.expectedUnits[i];
+    const exp = bestExpected[i];
     const obsTok = heard[i];
     const obs = obsTok.name;
     const conf = obsTok.confidence ?? 0.75;
