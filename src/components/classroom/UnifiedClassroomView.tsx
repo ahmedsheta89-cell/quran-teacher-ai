@@ -134,6 +134,17 @@ export const UnifiedClassroomView: React.FC<UnifiedClassroomViewProps> = ({
   const inferenceClientRef = useRef<InferenceWorkerClient | null>(null);
   const currentSessionIdRef = useRef<string>('');
 
+  // Keep latest values in refs so mount-only orchestrator listeners never read stale state
+  const liveMetaRef = useRef({
+    selectedSurah,
+    selectedAyah,
+    recitationMode,
+    getReportDataFn: () => null as RecitationReportData | null,
+  });
+  liveMetaRef.current.selectedSurah = selectedSurah;
+  liveMetaRef.current.selectedAyah = selectedAyah;
+  liveMetaRef.current.recitationMode = recitationMode;
+
   // Metadata for current verse
   const tafsirData: AyahTafsir | null = getAyahTafsir(selectedSurah, selectedAyah);
   const tajweedHighlights: TajweedHighlight[] = getAyahTajweedHighlights(selectedSurah, selectedAyah);
@@ -181,16 +192,19 @@ export const UnifiedClassroomView: React.FC<UnifiedClassroomViewProps> = ({
       if (state === RealTimeTeacherSessionState.ENDED) {
         setIsRecording(false);
         setSessionCompleted(true);
-        // Persist session to Firebase Firestore with dynamically computed metrics
-        const report = getReportData();
+        // Persist session to Firebase Firestore using live ref values (avoids stale closure)
+        const report = liveMetaRef.current.getReportDataFn() || getReportData();
+        const activeSurah = liveMetaRef.current.selectedSurah;
+        const activeAyah = liveMetaRef.current.selectedAyah;
+        const activeMode = liveMetaRef.current.recitationMode;
         const timestamp = Date.now();
-        const sessionId = `rec-${selectedSurah}-${selectedAyah}-${timestamp}`;
+        const sessionId = `rec-${activeSurah}-${activeAyah}-${timestamp}`;
 
         recordRecitationSessionToFirestore({
           sessionId,
-          surahNumber: selectedSurah,
-          ayahNumber: selectedAyah,
-          mode: recitationMode,
+          surahNumber: activeSurah,
+          ayahNumber: activeAyah,
+          mode: activeMode,
           accuracyScore: report.accuracyScore,
           tajweedScore: report.tajweedScore,
           fluencyScore: report.fluencyScore,
@@ -203,12 +217,12 @@ export const UnifiedClassroomView: React.FC<UnifiedClassroomViewProps> = ({
         // Queue into durable local Outbox for offline-first cross-platform synchronization
         if (syncRef.current?.recordEvent) {
           const studentId = syncRef.current.activeStudent?.studentId || 'student_local_01';
-          const eventId = `evt_rec_${selectedSurah}_${selectedAyah}_${timestamp}`;
+          const eventId = `evt_rec_${activeSurah}_${activeAyah}_${timestamp}`;
           const rawHashPayload = {
             studentId,
             sessionId,
-            surahId: selectedSurah,
-            ayahNumber: selectedAyah,
+            surahId: activeSurah,
+            ayahNumber: activeAyah,
             score: report.accuracyScore / 100,
             timestamp,
           };
@@ -219,9 +233,9 @@ export const UnifiedClassroomView: React.FC<UnifiedClassroomViewProps> = ({
             studentId,
             sessionId,
             timestamp,
-            surahId: selectedSurah,
-            ayahNumber: selectedAyah,
-            quranLocation: { surahId: selectedSurah, ayahNumber: selectedAyah },
+            surahId: activeSurah,
+            ayahNumber: activeAyah,
+            quranLocation: { surahId: activeSurah, ayahNumber: activeAyah },
             eventType: report.accuracyScore >= 80 ? MemorizationEventType.AYAH_COMPLETED : MemorizationEventType.ATTEMPT,
             evidenceStatus: report.accuracyScore >= 80 ? EvidenceStatus.CONFIRMED : EvidenceStatus.POSSIBLE,
             decisionStatus: report.accuracyScore >= 80 ? RecitationDecisionState.MATCH : RecitationDecisionState.CONFIRMED_PHONETIC_ERROR,
@@ -546,6 +560,14 @@ export const UnifiedClassroomView: React.FC<UnifiedClassroomViewProps> = ({
   };
 
   const handleTriggerSimulatedCorrection = (targetIdx: number) => {
+    // Only allow simulated error injection in explicit debug/lab mode (?debug=1)
+    const isDebugMode =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('debug') === '1';
+    if (!isDebugMode) {
+      setHoveredWordIndex(targetIdx);
+      return;
+    }
     if (!orchestratorRef.current) return;
     const currentWordsList = orchestratorRef.current.getAyahWords();
     const word = currentWordsList[targetIdx];
@@ -613,7 +635,7 @@ export const UnifiedClassroomView: React.FC<UnifiedClassroomViewProps> = ({
       surahNumber: selectedSurah,
       surahName,
       totalAyahs,
-      completedAyahs: isFullyCompleted ? selectedAyah : 0,
+      completedAyahs: isFullyCompleted ? 1 : 0,
       accuracyScore,
       tajweedScore,
       fluencyScore,
@@ -633,6 +655,7 @@ export const UnifiedClassroomView: React.FC<UnifiedClassroomViewProps> = ({
       ]
     };
   };
+  liveMetaRef.current.getReportDataFn = getReportData;
 
   const handleResetAyah = () => {
     handleStopRecitation();

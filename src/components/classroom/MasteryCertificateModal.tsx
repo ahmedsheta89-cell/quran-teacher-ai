@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Award, CheckCircle2, Download, Printer, Share2, X, ShieldCheck } from 'lucide-react';
 import { saveCertificateToFirestore } from '../../infrastructure/firebase/firebaseClient.ts';
+import { computeSha256Sync } from '../../infrastructure/crypto/Sha256Util.ts';
 
 interface MasteryCertificateModalProps {
   surahName: string;
@@ -24,6 +25,10 @@ export const MasteryCertificateModal: React.FC<MasteryCertificateModalProps> = (
   );
   const [isEditingName, setIsEditingName] = useState<boolean>(false);
   const [copied, setCopied] = useState<boolean>(false);
+  const [certificateId] = useState<string>(
+    () => `QUR-CERT-${surahNumber}-${Math.floor(100000 + Math.random() * 900000)}`
+  );
+  const hasPersistedRef = useRef<boolean>(false);
 
   const issueDate = new Date().toLocaleDateString('ar-SA', {
     year: 'numeric',
@@ -31,11 +36,14 @@ export const MasteryCertificateModal: React.FC<MasteryCertificateModalProps> = (
     day: 'numeric'
   });
 
-  const certificateId = `QUR-CERT-${surahNumber}-${Math.floor(100000 + Math.random() * 900000)}`;
-
   useEffect(() => {
-    // Only persist certificate if student has achieved verified mastery threshold (>= 80%)
-    if (accuracyScore < 80) return;
+    // Only persist certificate once if student has achieved verified mastery threshold (>= 80%)
+    if (accuracyScore < 80 || hasPersistedRef.current) return;
+    hasPersistedRef.current = true;
+
+    const verificationHash = computeSha256Sync(
+      `${certificateId}|${surahNumber}|${accuracyScore}|${studentName.trim()}`
+    );
 
     saveCertificateToFirestore({
       certificateId,
@@ -43,7 +51,7 @@ export const MasteryCertificateModal: React.FC<MasteryCertificateModalProps> = (
       surahNumber,
       surahName,
       accuracyScore,
-      verificationHash: certificateId,
+      verificationHash,
     }).catch(() => {
       // Offline mode or guest user
     });
