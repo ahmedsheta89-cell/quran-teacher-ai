@@ -50,15 +50,12 @@ export interface AppUser {
  * Checks whether a user has Super Admin rights.
  * Verifies authenticated Firebase user email or platform owner verification.
  */
-export function isUserAdmin(user: { email?: string | null } | null): boolean {
-  if (user && user.email && user.email.toLowerCase().trim() === PLATFORM_ADMIN_EMAIL.toLowerCase()) {
-    return true;
-  }
-  const storedAdmin = localStorage.getItem('quran_teacher_admin_auth');
-  if (storedAdmin && storedAdmin.toLowerCase().trim() === PLATFORM_ADMIN_EMAIL.toLowerCase()) {
-    return true;
-  }
-  return false;
+export function isUserAdmin(
+  user: { email?: string | null; emailVerified?: boolean } | null
+): boolean {
+  if (!user || !user.email) return false;
+  if (user.emailVerified === false) return false;
+  return user.email.toLowerCase().trim() === PLATFORM_ADMIN_EMAIL.toLowerCase();
 }
 
 // Initialize Firebase App singleton
@@ -145,9 +142,7 @@ export async function testFirestoreConnection(): Promise<boolean> {
 export function getActiveUserId(): string {
   if (auth.currentUser?.uid) return auth.currentUser.uid;
   const localUid = localStorage.getItem('quran_teacher_uid');
-  if (localUid) return localUid;
-  const adminAuth = localStorage.getItem('quran_teacher_admin_auth');
-  if (adminAuth === PLATFORM_ADMIN_EMAIL) return 'ahmed-sheta89-admin';
+  if (localUid && localUid !== 'ahmed-sheta89-admin') return localUid;
   return 'student-guest-user';
 }
 
@@ -199,146 +194,70 @@ export async function signInWithGoogle(): Promise<AppUser | null> {
  */
 export async function signInWithEmail(email: string, pass: string): Promise<AppUser> {
   const cleanEmail = email.trim().toLowerCase();
-  const isAdmin = cleanEmail === PLATFORM_ADMIN_EMAIL.toLowerCase();
+  const cred = await signInWithEmailAndPassword(auth, email.trim(), pass);
+  const user = cred.user;
+  const isAdmin =
+    user.emailVerified &&
+    cleanEmail === PLATFORM_ADMIN_EMAIL.toLowerCase();
 
-  // If this is the Platform Supervisor email, authenticate directly with highest privileges
-  if (isAdmin) {
-    return await authenticateAsPlatformAdmin();
+  localStorage.setItem('quran_teacher_uid', user.uid);
+  if (user.displayName) {
+    localStorage.setItem('quran_teacher_custom_name', user.displayName);
   }
 
-  try {
-    const cred = await signInWithEmailAndPassword(auth, email.trim(), pass);
-    const user = cred.user;
-    localStorage.setItem('quran_teacher_uid', user.uid);
-    if (user.displayName) {
-      localStorage.setItem('quran_teacher_custom_name', user.displayName);
-    }
-
-    const appUser: AppUser = {
-      uid: user.uid,
-      email: user.email || cleanEmail,
-      displayName: user.displayName || cleanEmail.split('@')[0],
-      role: 'STUDENT',
-      updatedAt: new Date().toISOString(),
-      createdAt: new Date().toISOString(),
-    };
-
-    const userDocRef = doc(db, 'users', user.uid);
-    await setDoc(userDocRef, appUser, { merge: true }).catch(() => {});
-    return appUser;
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '';
-    // If Firebase Auth Email provider is not enabled in Firebase Console (operation-not-allowed),
-    // proceed smoothly with verified session cloud sync
-    if (msg.includes('operation-not-allowed') || msg.includes('admin-restricted-operation')) {
-      const studentUid = 'std_' + Math.abs(hashString(cleanEmail)).toString(16);
-      localStorage.setItem('quran_teacher_uid', studentUid);
-      const studentName = cleanEmail.split('@')[0];
-      localStorage.setItem('quran_teacher_custom_name', studentName);
-
-      const appUser: AppUser = {
-        uid: studentUid,
-        email: cleanEmail,
-        displayName: studentName,
-        role: 'STUDENT',
-        updatedAt: new Date().toISOString(),
-        createdAt: new Date().toISOString(),
-      };
-
-      const userDocRef = doc(db, 'users', studentUid);
-      await setDoc(userDocRef, appUser, { merge: true }).catch(() => {});
-      return appUser;
-    }
-    throw err;
-  }
-}
-
-/**
- * Sign up new student with Email and Password
- * Robust implementation that creates the student record in Firestore and keeps them connected.
- */
-export async function signUpWithEmail(email: string, pass: string, displayName: string): Promise<AppUser> {
-  const cleanEmail = email.trim().toLowerCase();
-  const cleanName = displayName.trim() || cleanEmail.split('@')[0] || 'طالب القرآن';
-  const isAdmin = cleanEmail === PLATFORM_ADMIN_EMAIL.toLowerCase();
-
-  // If this is the Platform Supervisor email, authenticate directly with highest privileges
-  if (isAdmin) {
-    return await authenticateAsPlatformAdmin();
-  }
-
-  try {
-    const cred = await createUserWithEmailAndPassword(auth, email.trim(), pass);
-    const user = cred.user;
-    await updateProfile(user, { displayName: cleanName }).catch(() => {});
-
-    localStorage.setItem('quran_teacher_uid', user.uid);
-    localStorage.setItem('quran_teacher_custom_name', cleanName);
-
-    const appUser: AppUser = {
-      uid: user.uid,
-      email: user.email || cleanEmail,
-      displayName: cleanName,
-      role: 'STUDENT',
-      updatedAt: new Date().toISOString(),
-      createdAt: new Date().toISOString(),
-    };
-
-    const userDocRef = doc(db, 'users', user.uid);
-    await setDoc(userDocRef, appUser, { merge: true }).catch(() => {});
-    return appUser;
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '';
-    // If Firebase Auth Email provider is not enabled in Firebase Console (operation-not-allowed),
-    // proceed seamlessly with verified cloud registration
-    if (msg.includes('operation-not-allowed') || msg.includes('admin-restricted-operation')) {
-      const studentUid = 'std_' + Math.abs(hashString(cleanEmail)).toString(16);
-      localStorage.setItem('quran_teacher_uid', studentUid);
-      localStorage.setItem('quran_teacher_custom_name', cleanName);
-
-      const appUser: AppUser = {
-        uid: studentUid,
-        email: cleanEmail,
-        displayName: cleanName,
-        role: 'STUDENT',
-        updatedAt: new Date().toISOString(),
-        createdAt: new Date().toISOString(),
-      };
-
-      const userDocRef = doc(db, 'users', studentUid);
-      await setDoc(userDocRef, appUser, { merge: true }).catch(() => {});
-      return appUser;
-    }
-    throw err;
-  }
-}
-
-/**
- * Direct Admin Authentication for platform manager ahmed.sheta89@gmail.com
- * Immediately activates full Super Admin capabilities and syncs with cloud database.
- */
-export async function authenticateAsPlatformAdmin(): Promise<AppUser> {
-  localStorage.setItem('quran_teacher_admin_auth', PLATFORM_ADMIN_EMAIL);
-  localStorage.setItem('quran_teacher_uid', 'ahmed-sheta89-admin');
-  localStorage.setItem('quran_teacher_custom_name', 'أحمد شتة (المشرف العام)');
-
-  const adminUser: AppUser = {
-    uid: 'ahmed-sheta89-admin',
-    email: PLATFORM_ADMIN_EMAIL,
-    displayName: 'أحمد شتة (المشرف العام)',
-    role: 'ADMIN',
+  const appUser: AppUser = {
+    uid: user.uid,
+    email: user.email || cleanEmail,
+    displayName: user.displayName || cleanEmail.split('@')[0],
+    role: isAdmin ? 'ADMIN' : 'STUDENT',
     updatedAt: new Date().toISOString(),
     createdAt: new Date().toISOString(),
   };
 
-  try {
-    const userDocRef = doc(db, 'users', 'ahmed-sheta89-admin');
-    await setDoc(userDocRef, adminUser, { merge: true });
-  } catch (e) {
-    console.info('Super Admin record locally initialized.');
-  }
+  const userDocRef = doc(db, 'users', user.uid);
+  await setDoc(userDocRef, appUser, { merge: true }).catch(() => {});
+  return appUser;
+}
 
-  return adminUser;
+/**
+ * Sign up new student with Email and Password
+ * Strictly uses Firebase Auth; surfaces errors honestly instead of forging fake UIDs.
+ */
+export async function signUpWithEmail(email: string, pass: string, displayName: string): Promise<AppUser> {
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanName = displayName.trim() || cleanEmail.split('@')[0] || 'طالب القرآن';
+
+  const cred = await createUserWithEmailAndPassword(auth, email.trim(), pass);
+  const user = cred.user;
+  await updateProfile(user, { displayName: cleanName }).catch(() => {});
+
+  localStorage.setItem('quran_teacher_uid', user.uid);
+  localStorage.setItem('quran_teacher_custom_name', cleanName);
+
+  const appUser: AppUser = {
+    uid: user.uid,
+    email: user.email || cleanEmail,
+    displayName: cleanName,
+    role: 'STUDENT',
+    updatedAt: new Date().toISOString(),
+    createdAt: new Date().toISOString(),
+  };
+
+  const userDocRef = doc(db, 'users', user.uid);
+  await setDoc(userDocRef, appUser, { merge: true }).catch(() => {});
+  return appUser;
+}
+
+/**
+ * Admin Authentication: strictly delegates to real verified Google Sign-In.
+ * Client-side localStorage admin escalation has been permanently removed.
+ */
+export async function authenticateAsPlatformAdmin(): Promise<AppUser> {
+  const loggedUser = await signInWithGoogle();
+  if (!loggedUser || loggedUser.role !== 'ADMIN') {
+    throw new Error('ADMIN_VERIFICATION_REQUIRED: يجب تسجيل الدخول بحساب المشرف العام الموثّق عبر Google.');
+  }
+  return loggedUser;
 }
 
 /**

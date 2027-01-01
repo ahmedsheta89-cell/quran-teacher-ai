@@ -22,6 +22,7 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
   if (!event.request.url.startsWith('http')) return;
 
   // For HTML documents, navigation, and JS bundles: ALWAYS Network-First
