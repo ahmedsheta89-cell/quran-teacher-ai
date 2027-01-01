@@ -26,6 +26,7 @@ const TestRunnerView = lazy(() => import('./components/TestRunnerView.tsx').then
 const RoadmapView = lazy(() => import('./components/RoadmapView.tsx').then(m => ({ default: m.RoadmapView })));
 const StudentProgressDashboard = lazy(() => import('./components/StudentProgressDashboard.tsx').then(m => ({ default: m.StudentProgressDashboard })));
 const TeacherAdminControlDashboard = lazy(() => import('./components/admin/TeacherAdminControlDashboard.tsx').then(m => ({ default: m.TeacherAdminControlDashboard })));
+const LiveTajweedTeacherView = lazy(() => import('./components/live_teacher/LiveTajweedTeacherView.tsx').then(m => ({ default: m.LiveTajweedTeacherView })));
 import {
   Layers,
   BookOpen,
@@ -45,6 +46,7 @@ import {
 } from 'lucide-react';
 
 type TabId =
+  | 'LIVE_TAJWEED_TEACHER'
   | 'UNIFIED_CLASSROOM'
   | 'TEACHER_ADMIN'
   | 'STUDENT_PROGRESS'
@@ -61,7 +63,7 @@ type TabId =
   | 'ROADMAP';
 
 function AppContent() {
-  const [activeTab, setActiveTab] = useState<TabId>('UNIFIED_CLASSROOM');
+  const [activeTab, setActiveTab] = useState<TabId>('LIVE_TAJWEED_TEACHER');
   const [classroomSurah, setClassroomSurah] = useState<number>(1);
   const [classroomAyah, setClassroomAyah] = useState<number>(1);
   const { isAuthModalOpen, closeAuthModal, isAdmin, user } = useAuth();
@@ -75,11 +77,19 @@ function AppContent() {
   // Primary 4 Master Workspaces
   const masterWorkspaces = [
     {
+      id: 'LIVE_TAJWEED_TEACHER' as TabId,
+      title: 'المحفظ المتكلم اللايف',
+      desc: 'TajweedFormer V4 • كشف الحركات والمدود أوفلاين + خطط الحفظ',
+      icon: Sparkles,
+      badge: 'جديد V4',
+      color: 'emerald',
+    },
+    {
       id: 'UNIFIED_CLASSROOM' as TabId,
       title: 'مقرأة التسميع المباشرة',
       desc: 'تسميع بالمايكروفون ومصحف ملون بأحكام التجويد',
       icon: Mic,
-      badge: 'الرئيسية',
+      badge: 'المقرأة',
       color: 'emerald',
     },
     {
@@ -93,18 +103,10 @@ function AppContent() {
     {
       id: 'TEACHER_ADMIN' as TabId,
       title: 'لوحة تحكم المشرف العام',
-      desc: 'خاص بـ ahmed.sheta89@gmail.com ومراقبة الطلاب',
+      desc: 'دخول Google الموثّق ومراقبة الطلاب والضوابط',
       icon: isAdmin ? Crown : Settings,
       badge: isAdmin ? '👑 مفعل' : 'مخصص للمشرف',
       color: 'amber',
-    },
-    {
-      id: 'REALTIME_TEACHER' as TabId,
-      title: 'التوجيه الصوتي والذكاء',
-      desc: 'محاكاة المعلم الحقيقي والتصحيح التلقائي',
-      icon: Sparkles,
-      badge: 'Phase 7C',
-      color: 'purple',
     },
   ];
 
@@ -209,6 +211,7 @@ function AppContent() {
             </div>
           }
         >
+          {activeTab === 'LIVE_TAJWEED_TEACHER' && <LiveTajweedTeacherView />}
           {activeTab === 'UNIFIED_CLASSROOM' && (
             <UnifiedClassroomView
               initialSurah={classroomSurah}

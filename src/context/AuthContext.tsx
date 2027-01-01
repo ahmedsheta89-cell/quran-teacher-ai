@@ -47,33 +47,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return localStorage.getItem('quran_teacher_custom_name') || 'طالب جديد';
   });
 
-  // Restore existing session on mount
+  // Restore existing Firebase Auth session on mount (strict server-verified identity)
   useEffect(() => {
-    const adminAuth = localStorage.getItem('quran_teacher_admin_auth');
-    if (adminAuth === PLATFORM_ADMIN_EMAIL) {
-      setUser({
-        uid: 'ahmed-sheta89-admin',
-        email: PLATFORM_ADMIN_EMAIL,
-        displayName: 'أحمد شتة (المشرف العام)',
-        role: 'ADMIN',
-      });
-      setStudentName('أحمد شتة (المشرف العام)');
-    } else {
-      const storedUid = localStorage.getItem('quran_teacher_uid');
-      const storedName = localStorage.getItem('quran_teacher_custom_name');
-      if (storedUid && storedName) {
-        setUser({
-          uid: storedUid,
-          email: `${storedUid.slice(0, 10)}@student.quran`,
-          displayName: storedName,
-          role: 'STUDENT',
-        });
-      }
-    }
-
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
       if (currentUser) {
-        const isAdminUser = currentUser.email?.toLowerCase().trim() === PLATFORM_ADMIN_EMAIL.toLowerCase();
+        const isAdminUser =
+          currentUser.emailVerified &&
+          currentUser.email?.toLowerCase().trim() === PLATFORM_ADMIN_EMAIL.toLowerCase();
         setUser({
           uid: currentUser.uid,
           email: currentUser.email,
@@ -84,6 +64,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (currentUser.displayName) {
           setStudentName(currentUser.displayName);
         }
+      } else {
+        setUser(null);
       }
       setLoading(false);
     });

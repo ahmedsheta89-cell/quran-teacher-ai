@@ -293,21 +293,18 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
             <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-3">
               <div className="flex items-center gap-2 text-xs font-bold text-amber-950 font-arabic-heading">
                 <Crown className="w-4 h-4 text-amber-600" />
-                <span>دخول المشرف العام المعتمد للمنصة:</span>
+                <span>بوابة المشرف العام (تحقق Google موثّق):</span>
               </div>
-              <p className="text-2xs text-stone-600 leading-relaxed font-mono">
-                {PLATFORM_ADMIN_EMAIL}
-              </p>
               <p className="text-3xs text-stone-600 leading-relaxed">
-                اضغط على الزر أدناه لتفعيل صلاحيات المشرف العام مباشرة والوصول للوحة التحكم:
+                لأسباب أمنية، يتطلب دخول المشرف العام التحقق الحقيقي عبر Google بحساب المشرف المعتمد في قواعد الأمان.
               </p>
               <button
-                onClick={handleDirectAdminLogin}
+                onClick={handleGoogleLogin}
                 disabled={loading}
                 className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-amber-600 to-amber-700 hover:from-amber-700 hover:to-amber-800 text-white text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-2 cursor-pointer active:scale-95 disabled:opacity-50"
               >
                 <Crown className="w-4 h-4 text-amber-200" />
-                <span>دخول مباشر كـ مشرف عام (أحمد شتة)</span>
+                <span>التحقق عبر حساب Google للمشرف</span>
               </button>
             </div>
           )}
