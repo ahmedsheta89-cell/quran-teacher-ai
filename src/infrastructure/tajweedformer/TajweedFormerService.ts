@@ -117,10 +117,15 @@ export class TajweedFormerService {
 
   public async getReferenceWords(surah: number, ayah: number): Promise<TajweedReferenceWord[]> {
     if (!this.model?.reference) return [];
-    if (!this.model.reference.isDownloaded) {
-      await this.model.reference.fetch();
+    try {
+      if (!this.model.reference.isDownloaded) {
+        await this.model.reference.fetch();
+      }
+      return await this.model.reference.words(surah, ayah);
+    } catch (err) {
+      console.warn('[TajweedFormerService] Reference words unavailable:', err);
+      return [];
     }
-    return this.model.reference.words(surah, ayah);
   }
 
   public getTokenName(id: number): string | null {
@@ -139,15 +144,12 @@ export class TajweedFormerService {
     await this.stopSession();
 
     const session = await this.model.listen({
-      endOnSilenceMs: options.endOnSilenceMs ?? 2000,
+      endOnSilenceMs: options.endOnSilenceMs ?? 3000,
       context: options.context,
       heads: [
         'log_probs',
         'inter1_log_probs',
         'timing_log_probs',
-        'gem',
-        'attr_qalqalah',
-        'attr_ghunna',
         'conf',
       ],
       onChunk: options.onChunk,

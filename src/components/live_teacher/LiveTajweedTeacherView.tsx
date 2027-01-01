@@ -81,6 +81,12 @@ export const LiveTajweedTeacherView: React.FC = () => {
   const [sensitivity, setSensitivity] = useState<TajweedSensitivityPreset>(DEFAULT_LIVE_TEACHER_CONFIG.sensitivity);
   const [voiceEnabled, setVoiceEnabled] = useState<boolean>(DEFAULT_LIVE_TEACHER_CONFIG.voiceEnabled);
   const [autoInterrupt, setAutoInterrupt] = useState<boolean>(DEFAULT_LIVE_TEACHER_CONFIG.autoInterruptEnabled);
+  const [displayMode, setDisplayMode] = useState<'open' | 'blind'>('open');
+  const [latencyContext, setLatencyContext] = useState<'c8_l64' | 'c16_l64'>('c16_l64');
+  const [wordStates, setWordStates] = useState<Array<'pending' | 'active' | 'correct' | 'error'>>([]);
+  const [chunkCount, setChunkCount] = useState<number>(0);
+  const [speechActive, setSpeechActive] = useState<boolean>(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
 
   // Daily commitment plan state
   const [commitment, setCommitment] = useState<LearnerCommitmentState>(() => loadCommitmentState());
@@ -93,6 +99,14 @@ export const LiveTajweedTeacherView: React.FC = () => {
   );
   const retriesByWordRef = useRef<Map<number, number>>(new Map());
   const lastSpokenDiagIdRef = useRef<string | null>(null);
+  const isSpeakingRef = useRef<boolean>(false);
+  const evaluatedWordsRef = useRef<Set<number>>(new Set());
+  const hasErrorRef = useRef<boolean>(false);
+  const ayahWords = useMemo(() => ayahText.trim().split(/\s+/).filter(Boolean), [ayahText]);
+
+  useEffect(() => {
+    setWordStates(ayahWords.map((_, i) => (i === 0 ? 'active' : 'pending')));
+  }, [ayahWords]);
 
   const currentSurahMeta = useMemo(
     () => ALL_114_SURAHS_MANIFEST.find((s) => s.number === selectedSurah) || ALL_114_SURAHS_MANIFEST[0],
@@ -145,17 +159,22 @@ export const LiveTajweedTeacherView: React.FC = () => {
     }
   };
 
+  const setSpeaking = (speaking: boolean) => {
+    isSpeakingRef.current = speaking;
+    setIsTeacherSpeaking(speaking);
+  };
+
   const speakCoachMessage = async (diagnosis: LiveTajweedDiagnosis) => {
     if (!voiceEnabled || lastSpokenDiagIdRef.current === diagnosis.id) return;
     lastSpokenDiagIdRef.current = diagnosis.id;
 
-    setIsTeacherSpeaking(true);
+    setSpeaking(true);
     if (diagnosis.escalation === 'PLAY_RECITER_REFERENCE') {
       await voiceProviderRef.current.playAuthenticAyah(
         selectedSurah,
         selectedAyah,
-        () => setIsTeacherSpeaking(true),
-        () => setIsTeacherSpeaking(false)
+        () => setSpeaking(true),
+        () => setSpeaking(false)
       );
       return;
     }
@@ -164,8 +183,8 @@ export const LiveTajweedTeacherView: React.FC = () => {
       {
         message: diagnosis.shortPromptArabic,
       } as any,
-      () => setIsTeacherSpeaking(true),
-      () => setIsTeacherSpeaking(false)
+      () => setSpeaking(true),
+      () => setSpeaking(false)
     );
   };
 
@@ -177,87 +196,153 @@ export const LiveTajweedTeacherView: React.FC = () => {
 
     setHeardText('');
     setLastDiagnosis(null);
+    setLiveError(null);
+    setChunkCount(0);
+    setSpeechActive(false);
+    setWordStates(ayahWords.map((_, i) => (i === 0 ? 'active' : 'pending')));
     retriesByWordRef.current.clear();
+    evaluatedWordsRef.current.clear();
+    hasErrorRef.current = false;
     lastSpokenDiagIdRef.current = null;
 
     try {
       const refWords = await serviceRef.current.getReferenceWords(selectedSurah, selectedAyah);
       setEngineStatus('LISTENING');
-      setStatusDetail('المايك مفتوح — اقرأ الآية بهدوء وسيتوقف المحفظ عند أي خطأ مؤكد.');
+      setStatusDetail('المايك مفتوح — اقرأ الآية وستظهر/تُلوَّن كل كلمة فور نطقها الصحيح.');
       setIsListening(true);
 
       await serviceRef.current.startMicrophoneSession({
-        endOnSilenceMs: 2200,
+        endOnSilenceMs: 3000,
+        context: latencyContext,
         onChunk: async (chunk) => {
-          setHeardText(chunk.decoded.text || '');
+          setChunkCount((c) => c + 1);
+          setSpeechActive(Boolean(chunk.speech));
+          if (chunk.decoded.text) {
+            setHeardText(chunk.decoded.text);
+          }
 
-          // Half-duplex echo guard: never evaluate while the teacher voice is speaking
-          if (isTeacherSpeaking || voiceProviderRef.current.isTeacherSpeaking) {
+          // Half-duplex echo guard: never evaluate while teacher voice is speaking
+          if (isSpeakingRef.current || voiceProviderRef.current.isTeacherSpeaking) {
             return;
           }
 
-          if (!refWords.length || chunk.decoded.words.length === 0) return;
+          const heardWords = chunk.decoded.words || [];
+          if (heardWords.length === 0) return;
 
-          // Evaluate the latest settled or completed word
-          const activeIdx = Math.min(chunk.decoded.words.length - 1, refWords.length - 1);
-          const refWord = refWords[activeIdx];
-          const heardWord = chunk.decoded.words[activeIdx];
-          if (!refWord || !heardWord) return;
+          // Visually advance active cursor while the student is speaking
+          const currentActiveIdx = Math.min(heardWords.length - 1, Math.max(0, ayahWords.length - 1));
+          if (!refWords.length) {
+            setWordStates((prev) =>
+              prev.map((s, i) => (i < currentActiveIdx ? 'correct' : i === currentActiveIdx ? 'active' : s))
+            );
+            return;
+          }
 
-          const expectedNames = refWord.units
-            .map((uid) => serviceRef.current.getTokenName(uid) || '')
-            .filter(Boolean);
+          // Judge ONLY completed words (next word started, or take ended with isFinal)
+          const completedUpTo = chunk.decoded.isFinal
+            ? Math.min(heardWords.length, refWords.length)
+            : Math.min(Math.max(0, heardWords.length - 1), refWords.length);
 
-          const observedTokens: LivePhoneToken[] = heardWord.tokens.map((t) => ({
-            id: t.id,
-            name: t.name,
-            firstMs: t.firstMs,
-            peakMs: t.peakMs,
-            lastMs: t.lastMs,
-            confidence: t.confidence,
-          }));
+          for (let idx = 0; idx < completedUpTo; idx++) {
+            if (evaluatedWordsRef.current.has(idx)) continue;
 
-          const prevRetries = retriesByWordRef.current.get(activeIdx) || 0;
-          const diag = evaluateWordPhones({
-            wordIndex: activeIdx,
-            expectedUnits: expectedNames,
-            observedTokens,
-            retryCountOnWord: prevRetries,
-            sensitivity,
-          });
+            const refWord = refWords[idx];
+            const heardWord = heardWords[idx];
+            if (!refWord || !heardWord) continue;
 
-          setLastDiagnosis(diag);
+            const expectedNames = refWord.units
+              .map((uid) => serviceRef.current.getTokenName(uid) || '')
+              .filter(Boolean);
 
-          if (diag.category !== 'MATCH' && diag.shouldInterrupt && autoInterrupt) {
-            retriesByWordRef.current.set(activeIdx, prevRetries + 1);
-            // Half-duplex: stop mic momentarily while the teacher speaks
-            await serviceRef.current.stopSession();
-            setIsListening(false);
-            setEngineStatus('READY');
-            setStatusDetail(`توقّف تصحيح: ${diag.shortPromptArabic}`);
-            await speakCoachMessage(diag);
-          } else if (
+            const observedTokens: LivePhoneToken[] = heardWord.tokens.map((t) => ({
+              id: t.id,
+              name: t.name,
+              firstMs: t.firstMs,
+              peakMs: t.peakMs,
+              lastMs: t.lastMs,
+              confidence: t.confidence,
+            }));
+
+            const prevRetries = retriesByWordRef.current.get(idx) || 0;
+            const diag = evaluateWordPhones({
+              wordIndex: idx,
+              expectedUnits: expectedNames,
+              observedTokens,
+              retryCountOnWord: prevRetries,
+              sensitivity,
+            });
+
+            evaluatedWordsRef.current.add(idx);
+            setLastDiagnosis(diag);
+
+            if (diag.category === 'MATCH') {
+              setWordStates((prev) =>
+                prev.map((s, i) =>
+                  i === idx ? 'correct' : i === idx + 1 && s === 'pending' ? 'active' : s
+                )
+              );
+            } else {
+              hasErrorRef.current = true;
+              setWordStates((prev) => prev.map((s, i) => (i === idx ? 'error' : s)));
+              if (diag.shouldInterrupt && autoInterrupt) {
+                retriesByWordRef.current.set(idx, prevRetries + 1);
+                await serviceRef.current.stopSession();
+                setIsListening(false);
+                setEngineStatus('READY');
+                setStatusDetail(`توقّف تصحيح: ${diag.shortPromptArabic}`);
+                await speakCoachMessage(diag);
+                return;
+              }
+            }
+          }
+
+          // Mark next in-progress word as active
+          setWordStates((prev) =>
+            prev.map((s, i) =>
+              i === currentActiveIdx && s === 'pending' ? 'active' : s
+            )
+          );
+
+          // Full ayah completion check
+          if (
             chunk.decoded.isFinal &&
-            diag.category === 'MATCH' &&
-            activeIdx >= refWords.length - 1
+            completedUpTo >= refWords.length &&
+            !hasErrorRef.current
           ) {
             const updated = recordDailyPractice(commitment, 1, 0);
             setCommitment(updated);
             setStatusDetail('أحسنت! تم إتقان الآية وتحديث خطة الحفظ اليومية.');
-            await speakCoachMessage(diag);
           }
         },
         onEvent: (ev) => {
-          if (ev.type === 'ended') {
+          if (ev.type === 'speechStarted') {
+            setSpeechActive(true);
+            setStatusDetail('🔊 يتم التقاط صوتك الآن...');
+          } else if (ev.type === 'speechEnded') {
+            setSpeechActive(false);
+          } else if (ev.type === 'ended') {
             setIsListening(false);
-            setEngineStatus('READY');
+            setSpeechActive(false);
+            if (ev.reason === 'error' && ev.error) {
+              setEngineStatus('ERROR');
+              const errMsg = `${ev.error.code}: ${ev.error.fix}`;
+              setLiveError(errMsg);
+              setStatusDetail(`تعذر الاستماع: ${errMsg}`);
+            } else {
+              setEngineStatus('READY');
+              if (ev.reason === 'silence') {
+                setStatusDetail('انتهت الجلسة بعد فترة صمت — اضغط «ابدأ التسميع اللايف» للمتابعة.');
+              }
+            }
           }
         },
       });
     } catch (err: unknown) {
       setIsListening(false);
+      setSpeechActive(false);
       setEngineStatus('ERROR');
       const msg = err instanceof Error ? err.message : String(err);
+      setLiveError(msg);
       setStatusDetail(`تعذر بدء الجلسة المباشرة: ${msg}`);
     }
   };
@@ -434,14 +519,84 @@ export const LiveTajweedTeacherView: React.FC = () => {
               </button>
             </div>
 
-            <div className="text-center py-4 px-2">
-              <p className="font-amiri-quran text-2xl sm:text-4xl leading-[2.3] text-stone-900">
-                {ayahText} <span className="text-amber-800 text-xl">۝{selectedAyah}</span>
-              </p>
-              <p className="text-2xs text-stone-500 mt-2">
-                عدد الكلمات المرجعية: {expectedWordCount}
-              </p>
+            {/* Mode toggle (Open Mushaf vs Blind Tarteel-style reveal) */}
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setDisplayMode('open')}
+                className={`px-3.5 py-1.5 rounded-xl text-2xs font-bold border transition-all cursor-pointer ${
+                  displayMode === 'open'
+                    ? 'bg-emerald-900 text-white border-emerald-900'
+                    : 'bg-white text-stone-700 border-stone-300'
+                }`}
+              >
+                📖 مصحف مفتوح (تلوين تلقائي)
+              </button>
+              <button
+                type="button"
+                onClick={() => setDisplayMode('blind')}
+                className={`px-3.5 py-1.5 rounded-xl text-2xs font-bold border transition-all cursor-pointer ${
+                  displayMode === 'blind'
+                    ? 'bg-emerald-900 text-white border-emerald-900'
+                    : 'bg-white text-stone-700 border-stone-300'
+                }`}
+              >
+                🙈 تسميع غيبي (يكشف الكلمة لما تقرأها صح)
+              </button>
             </div>
+
+            {/* Word-by-word Tarteel-style Mushaf board */}
+            <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 py-4 px-2" dir="rtl">
+              {ayahWords.map((word, idx) => {
+                const state = wordStates[idx] || 'pending';
+                const hidden = displayMode === 'blind' && state !== 'correct' && state !== 'error';
+                const chipClass =
+                  state === 'correct'
+                    ? 'bg-emerald-100 text-emerald-950 border-emerald-400 shadow-2xs'
+                    : state === 'error'
+                    ? 'bg-rose-100 text-rose-950 border-rose-400 ring-2 ring-rose-300'
+                    : state === 'active'
+                    ? 'bg-amber-100 text-amber-950 border-amber-400 ring-2 ring-amber-300/80'
+                    : 'bg-white/80 text-stone-800 border-amber-800/15';
+
+                return (
+                  <span
+                    key={`${selectedSurah}-${selectedAyah}-${idx}`}
+                    className={`px-3 py-1.5 sm:px-4 sm:py-2 rounded-2xl border transition-all font-amiri-quran text-2xl sm:text-4xl leading-[1.8] ${chipClass}`}
+                  >
+                    {hidden ? '••••' : word}
+                    {state === 'correct' && (
+                      <span className="text-xs text-emerald-700 font-sans mr-1">✓</span>
+                    )}
+                  </span>
+                );
+              })}
+              <span className="text-amber-800 text-xl font-amiri-quran">۝{selectedAyah}</span>
+            </div>
+
+            {/* Live Microphone Telemetry Pill */}
+            {(isListening || chunkCount > 0 || liveError) && (
+              <div className="flex flex-wrap items-center justify-center gap-2 text-2xs font-bold">
+                <span className={`px-2.5 py-1 rounded-full border ${isListening ? 'bg-rose-50 text-rose-800 border-rose-300' : 'bg-stone-100 text-stone-700 border-stone-300'}`}>
+                  {isListening ? '🎙️ المايك مفتوح' : '⏸️ متوقف'}
+                </span>
+                <span className={`px-2.5 py-1 rounded-full border ${speechActive ? 'bg-emerald-50 text-emerald-800 border-emerald-300 animate-pulse' : 'bg-stone-100 text-stone-600 border-stone-200'}`}>
+                  {speechActive ? '🔊 يلتقط صوتك الآن' : '🤫 صمت'}
+                </span>
+                <span className="px-2.5 py-1 rounded-full bg-white text-stone-700 border border-stone-200 font-mono">
+                  مقاطع: {chunkCount}
+                </span>
+                <span className="px-2.5 py-1 rounded-full bg-white text-stone-700 border border-stone-200">
+                  كلمات: {expectedWordCount}
+                </span>
+              </div>
+            )}
+
+            {liveError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-300 text-rose-900 text-2xs font-bold text-center">
+                ⚠️ {liveError}
+              </div>
+            )}
 
             {/* Live Controls */}
             <div className="flex flex-wrap items-center justify-center gap-3 pt-2 border-t border-amber-800/15">
@@ -473,6 +628,15 @@ export const LiveTajweedTeacherView: React.FC = () => {
                 />
                 <span>إيقاف تلقائي عند الخطأ</span>
               </label>
+
+              <select
+                value={latencyContext}
+                onChange={(e) => setLatencyContext(e.target.value as 'c8_l64' | 'c16_l64')}
+                className="px-3 py-2 rounded-xl bg-white border border-stone-300 text-2xs font-bold text-stone-800"
+              >
+                <option value="c8_l64">أسرع استجابة (160ms)</option>
+                <option value="c16_l64">متوازن (320ms - موصى به)</option>
+              </select>
 
               <select
                 value={sensitivity}
