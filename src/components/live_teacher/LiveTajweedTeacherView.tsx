@@ -227,6 +227,13 @@ export const LiveTajweedTeacherView: React.FC = () => {
           }
 
           const heardWords = chunk.decoded.words || [];
+          const heardTextNow =
+            chunk.decoded.text ||
+            (chunk.decoded.tokens || []).map((t) => t.name).join('');
+          if (heardTextNow) {
+            setHeardText(heardTextNow);
+          }
+
           if (heardWords.length === 0) return;
 
           // Visually advance active cursor while the student is speaking
@@ -253,6 +260,9 @@ export const LiveTajweedTeacherView: React.FC = () => {
             const expectedNames = refWord.units
               .map((uid) => serviceRef.current.getTokenName(uid) || '')
               .filter(Boolean);
+            const legalForms = (refWord.forms || []).map((f) =>
+              f.units.map((uid) => serviceRef.current.getTokenName(uid) || '').filter(Boolean)
+            );
 
             const observedTokens: LivePhoneToken[] = heardWord.tokens.map((t) => ({
               id: t.id,
@@ -267,6 +277,7 @@ export const LiveTajweedTeacherView: React.FC = () => {
             const diag = evaluateWordPhones({
               wordIndex: idx,
               expectedUnits: expectedNames,
+              legalForms,
               observedTokens,
               retryCountOnWord: prevRetries,
               sensitivity,
@@ -571,7 +582,9 @@ export const LiveTajweedTeacherView: React.FC = () => {
                   </span>
                 );
               })}
-              <span className="text-amber-800 text-xl font-amiri-quran">۝{selectedAyah}</span>
+              <span className="inline-flex items-center justify-center w-9 h-9 rounded-full border-2 border-amber-700/50 bg-amber-50/80 text-amber-900 font-bold text-sm font-mono shadow-2xs">
+                {selectedAyah}
+              </span>
             </div>
 
             {/* Live Microphone Telemetry Pill */}
@@ -580,8 +593,8 @@ export const LiveTajweedTeacherView: React.FC = () => {
                 <span className={`px-2.5 py-1 rounded-full border ${isListening ? 'bg-rose-50 text-rose-800 border-rose-300' : 'bg-stone-100 text-stone-700 border-stone-300'}`}>
                   {isListening ? '🎙️ المايك مفتوح' : '⏸️ متوقف'}
                 </span>
-                <span className={`px-2.5 py-1 rounded-full border ${speechActive ? 'bg-emerald-50 text-emerald-800 border-emerald-300 animate-pulse' : 'bg-stone-100 text-stone-600 border-stone-200'}`}>
-                  {speechActive ? '🔊 يلتقط صوتك الآن' : '🤫 صمت'}
+                <span className={`px-2.5 py-1 rounded-full border ${isListening && speechActive ? 'bg-emerald-50 text-emerald-800 border-emerald-300 animate-pulse' : 'bg-stone-100 text-stone-600 border-stone-200'}`}>
+                  {isListening && speechActive ? '🔊 يلتقط صوتك الآن' : '🤫 صمت'}
                 </span>
                 <span className="px-2.5 py-1 rounded-full bg-white text-stone-700 border border-stone-200 font-mono">
                   مقاطع: {chunkCount}
@@ -589,6 +602,35 @@ export const LiveTajweedTeacherView: React.FC = () => {
                 <span className="px-2.5 py-1 rounded-full bg-white text-stone-700 border border-stone-200">
                   كلمات: {expectedWordCount}
                 </span>
+              </div>
+            )}
+
+            {/* Instant Above-the-Fold Heard Preview & Diagnosis (Mobile-first!) */}
+            {(heardText || lastDiagnosis) && (
+              <div className="space-y-2">
+                {heardText && (
+                  <div
+                    className="px-3 py-2 rounded-xl bg-white/90 border border-amber-800/20 text-xs font-mono text-stone-800 text-center break-words"
+                    dir="ltr"
+                  >
+                    <span className="text-stone-500 font-sans ml-1">المسموع:</span>
+                    {heardText}
+                  </div>
+                )}
+                {lastDiagnosis && (
+                  <div
+                    className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold text-center ${
+                      lastDiagnosis.category === 'MATCH'
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                        : 'bg-rose-50 border-rose-300 text-rose-950'
+                    }`}
+                  >
+                    {lastDiagnosis.shortPromptArabic}
+                    <span className="block font-normal text-[11px] opacity-80 mt-0.5">
+                      {lastDiagnosis.detailedExplanationArabic}
+                    </span>
+                  </div>
+                )}
               </div>
             )}
 
