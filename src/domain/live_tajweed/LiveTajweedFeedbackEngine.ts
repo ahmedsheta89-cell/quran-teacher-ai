@@ -329,3 +329,142 @@ function resolveEscalation(retryCount: number, meetsThreshold: boolean): Escalat
   if (retryCount === 1) return 'SPOKEN_CORRECTION';
   return 'PLAY_RECITER_REFERENCE';
 }
+
+export interface AlignedWordSlice {
+  wordIndex: number;
+  tokens: LivePhoneToken[];
+  expectedUnits: readonly string[];
+  legalForms: readonly (readonly string[])[];
+  /** True when the speaker has moved past this word or the take is final (or stream filled the word). */
+  isComplete: boolean;
+  similarity: number;
+}
+
+/**
+ * Progressively aligns a live phone stream to an ayah's expected word unit lists.
+ *
+ * Why this exists:
+ * - On real mobile audio, CTC models sometimes omit or insert extra word-boundary (`|`) tokens.
+ * - Relying strictly on `decoded.words.length - 1` leaves blind-mode (`تسميع غيبي`) completely
+ *   stuck on `••••` while the reciter reads the first word or reads continuously without pauses.
+ * - This aligner walks the filtered phone stream word-by-word so word `k` becomes `isComplete: true`
+ *   as soon as the model emits enough phones for word `k` (or `isFinal` is true), even when `|` is absent!
+ */
+export function alignStreamToWords(input: {
+  expectedWords: readonly (readonly string[])[];
+  legalFormsPerWord?: readonly (readonly (readonly string[])[])[];
+  streamTokens: readonly LivePhoneToken[];
+  isFinal: boolean;
+}): { slices: AlignedWordSlice[]; activeWordIndex: number } {
+  const phones = filterAcousticPhones(input.streamTokens);
+  const wordCount = input.expectedWords.length;
+  if (wordCount === 0 || phones.length === 0) {
+    return { slices: [], activeWordIndex: 0 };
+  }
+
+  const slices: AlignedWordSlice[] = [];
+  let cursor = 0;
+
+  for (let w = 0; w < wordCount; w++) {
+    const remaining = phones.length - cursor;
+    if (remaining <= 0) break;
+
+    const expected = input.expectedWords[w] || [];
+    const legalForms = input.legalFormsPerWord?.[w] || [];
+    const candidates: readonly (readonly string[])[] =
+      legalForms.length > 0 ? [expected, ...legalForms] : [expected];
+
+    const minExpLen = Math.max(
+      1,
+      Math.min(...candidates.map((c) => Math.max(1, c.length)))
+    );
+    const maxExpLen = Math.max(...candidates.map((c) => Math.max(1, c.length)));
+
+    // If this is the last word, consume the rest of the stream
+    if (w === wordCount - 1) {
+      const taken = phones.slice(cursor);
+      const takenNames = taken.map((t) => t.name);
+      const bestSim = Math.max(...candidates.map((c) => computePhoneSimilarity(c, takenNames)));
+      const enoughForLast = taken.length >= minExpLen;
+      slices.push({
+        wordIndex: w,
+        tokens: taken,
+        expectedUnits: expected,
+        legalForms,
+        isComplete: input.isFinal || enoughForLast,
+        similarity: bestSim,
+      });
+      cursor = phones.length;
+      break;
+    }
+
+    // Search candidate split lengths around the expected word length to handle +/-1 insertion/deletion
+    const minTake = Math.max(1, minExpLen - 1);
+    const maxTake = Math.min(remaining, maxExpLen + 1);
+
+    // If we don't even have enough phones to plausibly finish this word yet
+    if (remaining < minExpLen && !input.isFinal) {
+      const taken = phones.slice(cursor);
+      const takenNames = taken.map((t) => t.name);
+      const bestSim = Math.max(...candidates.map((c) => computePhoneSimilarity(c, takenNames)));
+      slices.push({
+        wordIndex: w,
+        tokens: taken,
+        expectedUnits: expected,
+        legalForms,
+        isComplete: false,
+        similarity: bestSim,
+      });
+      cursor = phones.length;
+      break;
+    }
+
+    let bestEnd = cursor + Math.min(remaining, expected.length || 1);
+    let bestScore = -1;
+    let bestSim = 0;
+
+    // Look ahead slightly at next word start to break ties cleanly
+    const nextExpected = input.expectedWords[w + 1] || [];
+    const nextFirst = nextExpected[0] || '';
+
+    for (let len = minTake; len <= maxTake; len++) {
+      const end = cursor + len;
+      const segNames = phones.slice(cursor, end).map((t) => t.name);
+      const sim = Math.max(...candidates.map((c) => computePhoneSimilarity(c, segNames)));
+      const nextMatches = end < phones.length && nextFirst && phones[end].name === nextFirst ? 0.18 : 0;
+      const exactLenBonus = candidates.some((c) => c.length === len) ? 0.05 : 0;
+      const score = sim + nextMatches + exactLenBonus;
+      if (score > bestScore) {
+        bestScore = score;
+        bestSim = sim;
+        bestEnd = end;
+      }
+    }
+
+    const taken = phones.slice(cursor, bestEnd);
+    const hasMovedPastWord = phones.length > bestEnd;
+    const isComplete = input.isFinal || hasMovedPastWord || (bestSim >= 0.99 && taken.length >= minExpLen);
+
+    slices.push({
+      wordIndex: w,
+      tokens: taken,
+      expectedUnits: expected,
+      legalForms,
+      isComplete,
+      similarity: bestSim,
+    });
+
+    cursor = bestEnd;
+    if (!isComplete) break;
+  }
+
+  const lastSlice = slices[slices.length - 1];
+  const activeWordIndex = !lastSlice
+    ? 0
+    : lastSlice.isComplete
+    ? Math.min(wordCount - 1, lastSlice.wordIndex + 1)
+    : lastSlice.wordIndex;
+
+  return { slices, activeWordIndex };
+}
+

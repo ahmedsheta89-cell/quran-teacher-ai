@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { describe, it, expect } from 'vitest';
 import {
+  alignStreamToWords,
   describePhonemeMismatch,
   evaluateWordPhones,
   filterAcousticPhones,
@@ -41,6 +42,16 @@ describe('P0 Regression: CTC tokens exact sync', () => {
       'utf8'
     );
     expect(workerSrc).toContain('onnxruntime-web@1.30.0/dist/');
+  });
+
+  it('keeps public/sw.js and src/main.tsx cache version synchronized', () => {
+    const swSrc = fs.readFileSync(path.resolve('public/sw.js'), 'utf8');
+    const mainSrc = fs.readFileSync(path.resolve('src/main.tsx'), 'utf8');
+    const swMatch = swSrc.match(/APP_VERSION = '(v[^']+)'/);
+    const mainMatch = mainSrc.match(/CURRENT_VERSION = '(v[^']+)'/);
+    expect(swMatch).not.toBeNull();
+    expect(mainMatch).not.toBeNull();
+    expect(swMatch![1]).toBe(mainMatch![1]);
   });
 });
 
@@ -138,6 +149,71 @@ describe('LiveTajweedFeedbackEngine', () => {
     });
     expect(diag.category).toBe('MATCH');
     expect(diag.shouldInterrupt).toBe(false);
+  });
+});
+
+describe('alignStreamToWords (boundary-less & progressive blind-mode tracking)', () => {
+  const mkToks = (names: string[]) =>
+    names.map((name, i) => ({
+      id: name === '|' ? 1 : i + 2,
+      name,
+      firstMs: i * 40,
+      peakMs: i * 40,
+      lastMs: i * 40 + 40,
+      confidence: 0.95,
+    }));
+
+  const expectedWords = [
+    ['ب', 'i', 'س', 'م', 'i'],
+    ['ل', 'a', 'ه', 'i'],
+    ['ر', 'a', 'ح', 'ii', 'م', 'i'],
+  ];
+
+  it('reveals word 0 immediately when its phones match even before word 1 or isFinal', () => {
+    const res = alignStreamToWords({
+      expectedWords,
+      streamTokens: mkToks(['ب', 'i', 'س', 'م', 'i']),
+      isFinal: false,
+    });
+    expect(res.slices.length).toBe(1);
+    expect(res.slices[0].isComplete).toBe(true);
+    expect(res.slices[0].similarity).toBe(1);
+    expect(res.activeWordIndex).toBe(1);
+  });
+
+  it('aligns all words correctly when WORD_BOUNDARY (|) tokens are completely absent', () => {
+    const res = alignStreamToWords({
+      expectedWords,
+      streamTokens: mkToks(['ب', 'i', 'س', 'م', 'i', 'ل', 'a', 'ه', 'i', 'ر', 'a', 'ح', 'ii', 'م']),
+      legalFormsPerWord: [[], [], [['ر', 'a', 'ح', 'ii', 'م']]],
+      isFinal: false,
+    });
+    expect(res.slices.length).toBe(3);
+    expect(res.slices[0].tokens.map((t) => t.name)).toEqual(['ب', 'i', 'س', 'م', 'i']);
+    expect(res.slices[1].tokens.map((t) => t.name)).toEqual(['ل', 'a', 'ه', 'i']);
+    expect(res.slices[2].tokens.map((t) => t.name)).toEqual(['ر', 'a', 'ح', 'ii', 'م']);
+    expect(res.slices.every((s) => s.isComplete)).toBe(true);
+
+    const lastDiag = evaluateWordPhones({
+      wordIndex: 2,
+      expectedUnits: res.slices[2].expectedUnits,
+      legalForms: res.slices[2].legalForms,
+      observedTokens: res.slices[2].tokens,
+      retryCountOnWord: 0,
+      sensitivity: 'balanced',
+    });
+    expect(lastDiag.category).toBe('MATCH');
+  });
+
+  it('ignores spurious extra word-boundary tokens without shifting later words', () => {
+    const res = alignStreamToWords({
+      expectedWords,
+      streamTokens: mkToks(['ب', 'i', '|', 'س', 'م', 'i', '|', '|', 'ل', 'a', 'ه', 'i']),
+      isFinal: false,
+    });
+    expect(res.slices.length).toBe(2);
+    expect(res.slices[0].tokens.map((t) => t.name)).toEqual(['ب', 'i', 'س', 'م', 'i']);
+    expect(res.slices[1].tokens.map((t) => t.name)).toEqual(['ل', 'a', 'ه', 'i']);
   });
 });
 

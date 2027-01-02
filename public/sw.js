@@ -1,5 +1,5 @@
 // Quran Teacher AI - Resilient Offline Service Worker
-const APP_VERSION = 'v3.2.0';
+const APP_VERSION = 'v4.2.0';
 const CACHE_NAME = `quran-teacher-${APP_VERSION}`;
 
 self.addEventListener('install', (event) => {
