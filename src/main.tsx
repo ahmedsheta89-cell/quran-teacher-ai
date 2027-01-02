@@ -9,7 +9,7 @@ testFirestoreConnection();
 
 // Clear legacy caches from v1/v2 immediately
 if (typeof window !== 'undefined' && 'caches' in window) {
-  const CURRENT_VERSION = 'v3.2.0';
+  const CURRENT_VERSION = 'v4.2.0';
   caches.keys().then((keys) => {
     keys.forEach((key) => {
       if (!key.includes(CURRENT_VERSION)) {

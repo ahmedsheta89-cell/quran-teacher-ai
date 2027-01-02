@@ -11,6 +11,8 @@
 import {
   TajweedClient,
   type TajweedChunk,
+  type TajweedClip,
+  type TajweedDiagnosis,
   type TajweedEvent,
   type TajweedModel,
   type TajweedReferenceWord,
@@ -26,6 +28,29 @@ export type TajweedEngineStatus =
   | 'READY'
   | 'LISTENING'
   | 'ERROR';
+
+export interface TajweedReferenceBundle {
+  source: 'words' | 'units' | 'none';
+  words: TajweedReferenceWord[];
+  unitLists: number[][];
+  legalFormLists: number[][][];
+  error: string | null;
+}
+
+export interface TajweedServiceDiagnostics {
+  modelReady: boolean;
+  modelVersion: string | null;
+  modelBuild: string | null;
+  contexts: readonly string[];
+  defaultContext: string | null;
+  tokenCount: number;
+  wordBarId: number | null;
+  hasReference: boolean;
+  refDownloaded: boolean;
+  refError: string | null;
+  sampleClipsCount: number;
+  sampleClipNames: string[];
+}
 
 export function resolveQuranLabKey(): string {
   const envKey = (import.meta.env?.VITE_QURANLAB_APP_KEY || '').trim();
@@ -52,6 +77,7 @@ export class TajweedFormerService {
   private model: TajweedModel | null = null;
   private activeSession: TajweedSession | null = null;
   private initializedKey: string | null = null;
+  private lastRefError: string | null = null;
 
   public static getInstance(): TajweedFormerService {
     if (!TajweedFormerService.instance) {
@@ -73,6 +99,37 @@ export class TajweedFormerService {
     };
   }
 
+  public getDiagnostics(): TajweedServiceDiagnostics {
+    const m = this.model;
+    return {
+      modelReady: Boolean(m),
+      modelVersion: m?.version ?? null,
+      modelBuild: m?.build ?? null,
+      contexts: m?.contexts ?? [],
+      defaultContext: m?.defaultContext ?? null,
+      tokenCount: m?.tokens.count ?? 0,
+      wordBarId: m?.tokens.wordBar ?? null,
+      hasReference: Boolean(m?.reference),
+      refDownloaded: Boolean(m?.reference?.isDownloaded),
+      refError: this.lastRefError,
+      sampleClipsCount: m?.sampleClips.length ?? 0,
+      sampleClipNames: m ? m.sampleClips.map((c) => c.name) : [],
+    };
+  }
+
+  public async getClientDiagnose(): Promise<TajweedDiagnosis | null> {
+    if (!this.client) return null;
+    try {
+      return await this.client.diagnose();
+    } catch {
+      return null;
+    }
+  }
+
+  public getSampleClips(): readonly TajweedClip[] {
+    return this.model?.sampleClips ?? [];
+  }
+
   public async initialize(
     explicitKey?: string,
     onStatus?: (status: TajweedEngineStatus, detail?: string) => void
@@ -84,7 +141,7 @@ export class TajweedFormerService {
     }
 
     if (this.model && this.initializedKey === key) {
-      onStatus?.('READY');
+      onStatus?.('READY', `محرك TajweedFormer v${this.model.version} جاهز للعمل على جهازك.`);
       return this.model;
     }
 
@@ -92,10 +149,11 @@ export class TajweedFormerService {
       await this.dispose();
     }
 
+    this.lastRefError = null;
     onStatus?.('INITIALIZING', 'جاري تهيئة محرك TajweedFormer V4...');
     this.client = await TajweedClient.create({
       key,
-      appVersion: '4.0.0',
+      appVersion: '4.2.0',
       storage: 'quran-teacher-ai',
       threads: 'auto',
     });
@@ -106,7 +164,9 @@ export class TajweedFormerService {
 
     // Fetch full 6,236-ayah reference table once so phonetic checks work offline
     if (this.model.reference && !this.model.reference.isDownloaded) {
-      await this.model.reference.fetch().catch((err) => {
+      await this.model.reference.fetch().catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.lastRefError = `ref.fetch: ${msg}`;
         console.warn('[TajweedFormerService] Reference pack fetch notice:', err);
       });
     }
@@ -115,17 +175,83 @@ export class TajweedFormerService {
     return this.model;
   }
 
-  public async getReferenceWords(surah: number, ayah: number): Promise<TajweedReferenceWord[]> {
-    if (!this.model?.reference) return [];
+  /**
+   * Loads expected phonetic units per word for an ayah.
+   * Primary source: `model.reference.words()` (includes legal waqf/wasl forms).
+   * Fallback source: `model.reference.units()` (bundled with the model, works even if pack download failed).
+   */
+  public async getReferenceData(surah: number, ayah: number): Promise<TajweedReferenceBundle> {
+    if (!this.model?.reference) {
+      return { source: 'none', words: [], unitLists: [], legalFormLists: [], error: 'model.reference is null' };
+    }
+
+    const errors: string[] = [];
+    const wordBar = this.model.tokens.wordBar;
+    const blank = this.model.tokens.blank;
+
     try {
       if (!this.model.reference.isDownloaded) {
         await this.model.reference.fetch();
       }
-      return await this.model.reference.words(surah, ayah);
-    } catch (err) {
-      console.warn('[TajweedFormerService] Reference words unavailable:', err);
-      return [];
+      const words = await this.model.reference.words(surah, ayah);
+      if (words.length > 0) {
+        this.lastRefError = null;
+        return {
+          source: 'words',
+          words,
+          unitLists: words.map((w) => w.units),
+          legalFormLists: words.map((w) => (w.forms || []).map((f) => f.units)),
+          error: null,
+        };
+      }
+      errors.push('words() returned 0 items');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`words(): ${msg}`);
+      console.warn('[TajweedFormerService] reference.words unavailable, trying units():', err);
     }
+
+    // Fallback to model.reference.units() (shipped inside the model build)
+    try {
+      const res = await this.model.reference.units(surah, ayah);
+      const count = res.wordCount || 0;
+      if (res.units.length > 0 && count > 0) {
+        const grouped: number[][] = Array.from({ length: count }, () => []);
+        for (let i = 0; i < res.units.length; i++) {
+          const uid = res.units[i];
+          const wIdx = res.words[i];
+          if (uid === blank || uid === wordBar) continue;
+          if (typeof wIdx === 'number' && wIdx >= 0 && wIdx < count) {
+            grouped[wIdx].push(uid);
+          }
+        }
+        const nonEmpty = grouped.filter((g) => g.length > 0);
+        if (nonEmpty.length > 0) {
+          this.lastRefError = errors.length ? errors.join(' | ') : null;
+          return {
+            source: 'units',
+            words: [],
+            unitLists: nonEmpty,
+            legalFormLists: nonEmpty.map(() => []),
+            error: this.lastRefError,
+          };
+        }
+      }
+      errors.push(`units() returned ${res.units.length} units / ${count} words`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`units(): ${msg}`);
+      console.warn('[TajweedFormerService] reference.units unavailable:', err);
+    }
+
+    const joined = errors.join(' | ') || 'reference empty';
+    this.lastRefError = joined;
+    return { source: 'none', words: [], unitLists: [], legalFormLists: [], error: joined };
+  }
+
+  public async getReferenceWords(surah: number, ayah: number): Promise<TajweedReferenceWord[]> {
+    const bundle = await this.getReferenceData(surah, ayah);
+    return bundle.words;
   }
 
   public getTokenName(id: number): string | null {
@@ -143,9 +269,54 @@ export class TajweedFormerService {
     }
     await this.stopSession();
 
+    const safeContext =
+      options.context && this.model.contexts.includes(options.context)
+        ? options.context
+        : undefined;
+
     const session = await this.model.listen({
-      endOnSilenceMs: options.endOnSilenceMs ?? 3000,
-      context: options.context,
+      endOnSilenceMs: options.endOnSilenceMs ?? 0,
+      context: safeContext,
+      heads: [
+        'log_probs',
+        'inter1_log_probs',
+        'timing_log_probs',
+        'conf',
+      ],
+      onChunk: options.onChunk,
+      onEvent: options.onEvent,
+    });
+    this.activeSession = session;
+    return session;
+  }
+
+  /**
+   * Runs one of the model's built-in self-test sample clips through the EXACT same
+   * listen/decode pipeline — zero microphone required!
+   */
+  public async startClipSession(
+    clip: TajweedClip,
+    options: {
+      context?: string;
+      pace?: 'realTime' | 'fast';
+      onChunk: (chunk: TajweedChunk) => void;
+      onEvent?: (event: TajweedEvent) => void;
+    }
+  ): Promise<TajweedSession> {
+    if (!this.model) {
+      throw new Error('MODEL_NOT_INITIALIZED');
+    }
+    await this.stopSession();
+
+    const safeContext =
+      options.context && this.model.contexts.includes(options.context)
+        ? options.context
+        : undefined;
+
+    const session = await this.model.listen({
+      from: clip,
+      pace: options.pace ?? 'fast',
+      context: safeContext,
       heads: [
         'log_probs',
         'inter1_log_probs',
@@ -177,5 +348,6 @@ export class TajweedFormerService {
       this.client = null;
     }
     this.initializedKey = null;
+    this.lastRefError = null;
   }
 }
